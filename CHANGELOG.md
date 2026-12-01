@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
 
 ## [Unreleased]
 
-## [0.3.2] - 2026-12-01
+## [0.3.3] - 2026-12-01
 
 ### Changed
 * Updated `heapless` to `0.9`.
