@@ -88,7 +88,7 @@ as this was not intended to be used in the public API.
 
 This is the initial release to crates.io.
 
-[Unreleased]: https://github.com/rust-embedded-community/usb-device/compare/v0.3.2...HEAD
+[Unreleased]: https://github.com/rust-embedded-community/usb-device/compare/v0.3.3...HEAD
 [0.3.3]: https://github.com/rust-embedded-community/usb-device/compare/v0.3.2...v0.3.3
 [0.3.2]: https://github.com/rust-embedded-community/usb-device/compare/v0.3.1...v0.3.2
 [0.3.1]: https://github.com/rust-embedded-community/usb-device/compare/v0.3.0...v0.3.1
