@@ -220,7 +220,7 @@ impl<B: UsbBus> ControlPipe<'_, B> {
     fn write_in_chunk(&mut self) -> Result<()> {
         let count = min(self.len - self.i, self.ep_in.max_packet_size() as usize);
 
-        let buffer = self.static_in_buf.unwrap_or(&self.buf);
+        let buffer = self.static_in_buf.unwrap_or(self.buf);
         let count = self.ep_in.write(&buffer[self.i..(self.i + count)])?;
         usb_trace!("wrote EP0: {:?}", &buffer[self.i..(self.i + count)]);
 
