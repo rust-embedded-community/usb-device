@@ -1,7 +1,7 @@
 [package]
 name = "usb-device"
 description = "USB stack for embedded devices."
-version = "0.3.2"
+version = "0.3.3"
 edition = "2018"
 readme = "README.md"
 keywords = ["no-std", "embedded", "usb"]
@@ -10,21 +10,16 @@ authors = ["Matti Virkkunen <mvirkkunen@gmail.com>"]
 repository = "https://github.com/rust-embedded-community/usb-device"
 
 [dependencies]
-defmt = { version = "0.3", optional = true }
+defmt = { version = "1", optional = true }
 portable-atomic = { version = "1.2.0", default-features = false }
-heapless = "0.8"
+heapless = ">=0.8, <=0.9"
 log = { version = "0.4", default-features = false, optional = true}
 
 [dev-dependencies]
 rusb = "0.9.1"
-rand = "0.8.5"
+rand = { version = "0.10", features = ["thread_rng"] }
 
 [features]
-# Use a 256 byte buffer for control transfers instead of 128.
-control-buffer-256 = []
-
-# Enable logging and tracing via the `log` crate
-log = ["dep:log"]
 
 # Use larger endpoint buffers for highspeed operation (default fullspeed)
 #

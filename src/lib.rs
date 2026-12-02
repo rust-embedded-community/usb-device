@@ -134,8 +134,11 @@ pub mod endpoint;
 /// To implement USB support for your own project, the required code is usually as follows:
 ///
 /// ``` ignore
+/// use core::cell::UnsafeCell;
 /// use usb_device::prelude::*;
 /// use usb_serial; // example class crate (not included)
+///
+/// static mut CONTROL_BUFFER: UnsafeCell<[u8; 128]> = UnsafeCell::new([0; 128]);
 ///
 /// // Create the device-specific USB peripheral driver. The exact name and arguments are device
 /// // specific, so check the documentation for your device driver crate.
@@ -151,12 +154,12 @@ pub mod endpoint;
 /// // pair. Additional builder arguments can specify parameters such as device class code or
 /// // product name. If using an existing class, remember to check the class crate documentation
 /// // for correct values.
-/// let mut usb_dev = UsbDeviceBuilder::new(&usb_bus, UsbVidPid(0x5824, 0x27dd))
+/// let mut usb_dev = UsbDeviceBuilder::new(&usb_bus, UsbVidPid(0x5824, 0x27dd), unsafe { CONTROL_BUFFER.get_mut() })
 ///     .strings(&[StringDescriptors::new(LangID::EN)
 ///         .product("Serial port")])
 ///         .expect("Failed to set strings")
 ///     .device_class(usb_serial::DEVICE_CLASS)
-///     .build();
+///     .build().unwrap();
 ///
 /// // At this point the USB peripheral is enabled and a connected host will attempt to enumerate
 /// // it.
@@ -180,6 +183,19 @@ pub use descriptor::lang_id::LangID;
 /// include an example called "test_class" that creates a device with this class to enable the
 /// driver to be tested with the test_class_host example in this crate.
 pub mod test_class;
+
+/// Dummy bus with no functionality.
+///
+/// Examples can create an instance of this bus so they can be compile-checked.
+/// Note that the lack of functionality does not allow to run the examples.
+///
+/// ```
+/// use usb_device::dummy::DummyUsbBus;
+/// use usb_device::class_prelude::UsbBusAllocator;
+///
+/// let usb_bus = UsbBusAllocator::new(DummyUsbBus::new());
+/// ```
+pub mod dummy;
 
 mod control_pipe;
 
