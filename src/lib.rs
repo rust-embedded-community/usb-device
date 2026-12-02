@@ -72,6 +72,24 @@ pub enum UsbError {
     InvalidState,
 }
 
+impl core::fmt::Display for UsbError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        let err = match self {
+            Self::WouldBlock => "would block",
+            Self::ParseError => "parse error",
+            Self::BufferOverflow => "buffer overflow",
+            Self::EndpointOverflow => "endpoint overflow",
+            Self::EndpointMemoryOverflow => "endpoint memory overflow",
+            Self::InvalidEndpoint => "invalid endpoint",
+            Self::Unsupported => "unsupported",
+            Self::InvalidState => "invalid state",
+        };
+        write!(f, "{err}")
+    }
+}
+
+impl core::error::Error for UsbError {}
+
 /// Direction of USB traffic. Note that in the USB standard the direction is always indicated from
 /// the perspective of the host, which is backward for devices, but the standard directions are used
 /// for consistency.
