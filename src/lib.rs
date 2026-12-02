@@ -182,7 +182,7 @@ pub mod endpoint;
 /// // At this point the USB peripheral is enabled and a connected host will attempt to enumerate
 /// // it.
 /// loop {
-///     // Must be called more often than once every 10ms to handle events and stay USB compilant,
+///     // Must be called more often than once every 10ms to handle events and stay USB compliant,
 ///     // or from a device-specific interrupt handler.
 ///     if (usb_dev.poll(&mut [&mut serial])) {
 ///         // Call class-specific methods here

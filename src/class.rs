@@ -212,7 +212,7 @@ impl<'a, 'p, 'r, B: UsbBus> ControlOut<'a, 'p, 'r, B> {
         self.pipe.data()
     }
 
-    /// Accepts the transfer by succesfully responding to the status stage.
+    /// Accepts the transfer by successfully responding to the status stage.
     pub fn accept(self) -> Result<()> {
         self.pipe.accept_out()
     }
