@@ -409,7 +409,7 @@ impl<B: UsbBus> UsbDevice<'_, B> {
                 (Recipient::Interface, Request::GET_INTERFACE) => {
                     usb_trace!("Processing Interface::GetInterface");
                     // Reject interface numbers bigger than 255
-                    if req.index > core::u8::MAX.into() {
+                    if req.index > u8::MAX.into() {
                         return xfer.reject();
                     }
 
@@ -523,7 +523,7 @@ impl<B: UsbBus> UsbDevice<'_, B> {
 
                 (Recipient::Interface, Request::SET_INTERFACE, alt_setting) => {
                     // Reject interface numbers and alt settings bigger than 255
-                    if req.index > core::u8::MAX.into() || alt_setting > core::u8::MAX.into() {
+                    if req.index > u8::MAX.into() || alt_setting > u8::MAX.into() {
                         xfer.reject()?;
                         return Ok(());
                     }
