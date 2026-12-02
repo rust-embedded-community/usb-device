@@ -25,6 +25,7 @@ pipes. This makes it so that control pipes have configurable sizing.
 ## [0.3.3] - 2026-12-01
 
 ### Changed
+
 * Updated `heapless` to `0.9`.
 
 ## [0.3.2] - 2024-03-06
