@@ -1,9 +1,9 @@
 #![allow(missing_docs)]
 
 use crate::class_prelude::*;
-use crate::descriptor;
-use crate::device::{UsbDevice, UsbDeviceBuilder, UsbVidPid};
+use crate::device::{StringDescriptors, UsbDevice, UsbDeviceBuilder, UsbVidPid};
 use crate::Result;
+use core::cell::UnsafeCell;
 use core::cmp;
 
 #[cfg(feature = "test-class-high-speed")]
@@ -22,6 +22,12 @@ mod sizes {
     pub const INTERRUPT_ENDPOINT: u16 = 31;
 }
 
+pub struct ControlBuffer(UnsafeCell<[u8; 256]>);
+
+unsafe impl Sync for ControlBuffer {}
+
+static CONTROL_BUFFER: ControlBuffer = ControlBuffer(UnsafeCell::new([0; 256]));
+
 /// Test USB class for testing USB driver implementations. Supports various endpoint types and
 /// requests for testing USB peripheral drivers on actual hardware.
 pub struct TestClass<'a, B: UsbBus> {
@@ -32,6 +38,7 @@ pub struct TestClass<'a, B: UsbBus> {
     ep_bulk_out: EndpointOut<'a, B>,
     ep_interrupt_in: EndpointIn<'a, B>,
     ep_interrupt_out: EndpointOut<'a, B>,
+    ep_iso_in: EndpointIn<'a, B>,
     control_buf: [u8; sizes::BUFFER],
     bulk_buf: [u8; sizes::BUFFER],
     interrupt_buf: [u8; sizes::BUFFER],
@@ -72,6 +79,12 @@ impl<B: UsbBus> TestClass<'_, B> {
             ep_bulk_out: alloc.bulk(sizes::BULK_ENDPOINT),
             ep_interrupt_in: alloc.interrupt(sizes::INTERRUPT_ENDPOINT, 1),
             ep_interrupt_out: alloc.interrupt(sizes::INTERRUPT_ENDPOINT, 1),
+            ep_iso_in: alloc.isochronous(
+                IsochronousSynchronizationType::Asynchronous,
+                IsochronousUsageType::ImplicitFeedbackData,
+                500, // These last two args are arbitrary in this usage, they
+                1,   // let the host know how much bandwidth to reserve.
+            ),
             control_buf: [0; sizes::BUFFER],
             bulk_buf: [0; sizes::BUFFER],
             interrupt_buf: [0; sizes::BUFFER],
@@ -86,8 +99,8 @@ impl<B: UsbBus> TestClass<'_, B> {
     }
 
     /// Convenience method to create a UsbDevice that is configured correctly for TestClass.
-    pub fn make_device<'a, 'b>(&'a self, usb_bus: &'b UsbBusAllocator<B>) -> UsbDevice<'b, B> {
-        self.make_device_builder(usb_bus).build()
+    pub fn make_device<'a>(&self, usb_bus: &'a UsbBusAllocator<B>) -> UsbDevice<'a, B> {
+        self.make_device_builder(usb_bus).build().unwrap()
     }
 
     /// Convenience method to create a UsbDeviceBuilder that is configured correctly for TestClass.
@@ -101,15 +114,20 @@ impl<B: UsbBus> TestClass<'_, B> {
     ///
     /// on the returned builder. If you change the manufacturer, product, or serial number fields,
     /// the test host may misbehave.
-    pub fn make_device_builder<'a, 'b>(
-        &'a self,
-        usb_bus: &'b UsbBusAllocator<B>,
-    ) -> UsbDeviceBuilder<'b, B> {
-        UsbDeviceBuilder::new(usb_bus, UsbVidPid(VID, PID))
+    pub fn make_device_builder<'a>(
+        &self,
+        usb_bus: &'a UsbBusAllocator<B>,
+    ) -> UsbDeviceBuilder<'a, B> {
+        UsbDeviceBuilder::new(usb_bus, UsbVidPid(VID, PID), unsafe {
+            &mut *(CONTROL_BUFFER.0.get())
+        })
+        .strings(&[StringDescriptors::default()
             .manufacturer(MANUFACTURER)
             .product(PRODUCT)
-            .serial_number(SERIAL_NUMBER)
-            .max_packet_size_0(sizes::CONTROL_ENDPOINT)
+            .serial_number(SERIAL_NUMBER)])
+        .unwrap()
+        .max_packet_size_0(sizes::CONTROL_ENDPOINT)
+        .unwrap()
     }
 
     /// Must be called after polling the UsbDevice.
@@ -218,12 +236,12 @@ impl<B: UsbBus> UsbClass<B> for TestClass<'_, B> {
         writer.endpoint(&self.ep_interrupt_in)?;
         writer.endpoint(&self.ep_interrupt_out)?;
         writer.interface_alt(self.iface, 1, 0xff, 0x01, 0x00, Some(self.interface_string))?;
-
+        writer.endpoint(&self.ep_iso_in)?;
         Ok(())
     }
 
-    fn get_string(&self, index: StringIndex, lang_id: u16) -> Option<&str> {
-        if lang_id == descriptor::lang_id::ENGLISH_US {
+    fn get_string(&self, index: StringIndex, lang_id: LangID) -> Option<&str> {
+        if lang_id == LangID::EN_US {
             if index == self.custom_string {
                 return Some(CUSTOM_STRING);
             } else if index == self.interface_string {
@@ -304,7 +322,7 @@ impl<B: UsbBus> UsbClass<B> for TestClass<'_, B> {
 
                 xfer.accept().expect("control_out REQ_STORE_REQUEST failed");
             }
-            REQ_WRITE_BUFFER if xfer.data().len() as usize <= self.control_buf.len() => {
+            REQ_WRITE_BUFFER if xfer.data().len() <= self.control_buf.len() => {
                 assert_eq!(
                     xfer.data().len(),
                     req.length as usize,

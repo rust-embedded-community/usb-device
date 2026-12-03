@@ -1,9 +1,9 @@
-use crate::bus::{PollResult, StringIndex, UsbBus, UsbBusAllocator};
+use crate::bus::{InterfaceNumber, PollResult, StringIndex, UsbBus, UsbBusAllocator};
 use crate::class::{ControlIn, ControlOut, UsbClass};
 use crate::control;
 use crate::control_pipe::ControlPipe;
-use crate::descriptor::{descriptor_type, lang_id, BosWriter, DescriptorWriter};
-pub use crate::device_builder::{UsbDeviceBuilder, UsbVidPid};
+use crate::descriptor::{descriptor_type, lang_id::LangID, BosWriter, DescriptorWriter};
+pub use crate::device_builder::{StringDescriptors, UsbDeviceBuilder, UsbVidPid};
 use crate::endpoint::{EndpointAddress, EndpointType};
 use crate::{Result, UsbDirection};
 
@@ -30,6 +30,22 @@ pub enum UsbDeviceState {
 // Maximum number of endpoints in one direction. Specified by the USB specification.
 const MAX_ENDPOINTS: usize = 16;
 
+/// Usb spec revision.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[repr(u16)]
+pub enum UsbRev {
+    /// USB 1.0 compliance
+    Usb100 = 0x100,
+    /// USB 1.1 compliance
+    Usb110 = 0x110,
+    /// USB 2.0 compliance
+    Usb200 = 0x200,
+    /// USB 2.1 compliance.
+    ///
+    /// Typically adds support for BOS requests.
+    Usb210 = 0x210,
+}
+
 /// A USB device consisting of one or more device classes.
 pub struct UsbDevice<'a, B: UsbBus> {
     bus: &'a B,
@@ -38,6 +54,7 @@ pub struct UsbDevice<'a, B: UsbBus> {
     device_state: UsbDeviceState,
     remote_wakeup_enabled: bool,
     self_powered: bool,
+    suspended_device_state: Option<UsbDeviceState>,
     pending_address: u8,
 }
 
@@ -48,10 +65,9 @@ pub(crate) struct Config<'a> {
     pub max_packet_size_0: u8,
     pub vendor_id: u16,
     pub product_id: u16,
+    pub usb_rev: UsbRev,
     pub device_release: u16,
-    pub manufacturer: Option<&'a str>,
-    pub product: Option<&'a str>,
-    pub serial_number: Option<&'a str>,
+    pub string_descriptors: heapless::Vec<StringDescriptors<'a>, 16>,
     pub self_powered: bool,
     pub supports_remote_wakeup: bool,
     pub composite_with_iads: bool,
@@ -70,7 +86,11 @@ pub const DEFAULT_ALTERNATE_SETTING: u8 = 0;
 type ClassList<'a, B> = [&'a mut dyn UsbClass<B>];
 
 impl<B: UsbBus> UsbDevice<'_, B> {
-    pub(crate) fn build<'a>(alloc: &'a UsbBusAllocator<B>, config: Config<'a>) -> UsbDevice<'a, B> {
+    pub(crate) fn build<'a>(
+        alloc: &'a UsbBusAllocator<B>,
+        config: Config<'a>,
+        control_buffer: &'a mut [u8],
+    ) -> UsbDevice<'a, B> {
         let control_out = alloc
             .alloc(
                 Some(0x00.into()),
@@ -94,10 +114,11 @@ impl<B: UsbBus> UsbDevice<'_, B> {
         UsbDevice {
             bus,
             config,
-            control: ControlPipe::new(control_out, control_in),
+            control: ControlPipe::new(control_buffer, control_out, control_in),
             device_state: UsbDeviceState::Default,
             remote_wakeup_enabled: false,
             self_powered: false,
+            suspended_device_state: None,
             pending_address: 0,
         }
     }
@@ -159,17 +180,21 @@ impl<B: UsbBus> UsbDevice<'_, B> {
     ///
     /// Strictly speaking the list of classes is allowed to change between polls if the device has
     /// been reset, which is indicated by `state` being equal to [`UsbDeviceState::Default`].
-    pub fn poll(&mut self, classes: &mut ClassList<'_, B>) -> bool {
+    pub fn poll(&mut self, classes: &mut ClassList<'_, B>) -> Result<bool> {
         let pr = self.bus.poll();
 
         if self.device_state == UsbDeviceState::Suspend {
             match pr {
                 PollResult::Suspend | PollResult::None => {
-                    return false;
+                    return Ok(false);
                 }
                 _ => {
                     self.bus.resume();
-                    self.device_state = UsbDeviceState::Default;
+
+                    self.device_state = self
+                        .suspended_device_state
+                        .expect("Unknown state before suspend");
+                    self.suspended_device_state = None;
                 }
             }
         }
@@ -187,39 +212,73 @@ impl<B: UsbBus> UsbDevice<'_, B> {
 
                 // Pending events for endpoint 0?
                 if (eps & 1) != 0 {
-                    // Handle EP0-IN conditions first. When both EP0-IN and EP0-OUT have completed,
-                    // it is possible that EP0-OUT is a zero-sized out packet to complete the STATUS
-                    // phase of the control transfer. We have to process EP0-IN first to update our
-                    // internal state properly.
-                    if (ep_in_complete & 1) != 0 {
-                        let completed = self.control.handle_in_complete();
-
-                        if !B::QUIRK_SET_ADDRESS_BEFORE_STATUS
-                            && completed
-                            && self.pending_address != 0
-                        {
-                            self.bus.set_device_address(self.pending_address);
-                            self.pending_address = 0;
-
-                            self.device_state = UsbDeviceState::Addressed;
-                        }
-                    }
+                    usb_debug!(
+                        "EP0: setup={}, in_complete={}, out={}",
+                        ep_setup & 1,
+                        ep_in_complete & 1,
+                        ep_out & 1
+                    );
 
                     let req = if (ep_setup & 1) != 0 {
                         self.control.handle_setup()
                     } else if (ep_out & 1) != 0 {
-                        self.control.handle_out()
+                        match self.control.handle_out() {
+                            Ok(req) => req,
+                            Err(_err) => {
+                                // TODO: Propagate error out of `poll()`
+                                usb_debug!("Failed to handle EP0: {:?}", _err);
+                                None
+                            }
+                        }
                     } else {
                         None
                     };
 
                     match req {
                         Some(req) if req.direction == UsbDirection::In => {
-                            self.control_in(classes, req)
+                            if let Err(err) = self.control_in(classes, req) {
+                                // TODO: Propagate error out of `poll()`
+                                usb_debug!("Failed to handle input control request: {:?}", err);
+                                return Err(err);
+                            }
                         }
                         Some(req) if req.direction == UsbDirection::Out => {
-                            self.control_out(classes, req)
+                            if let Err(err) = self.control_out(classes, req) {
+                                // TODO: Propagate error out of `poll()`
+                                usb_debug!("Failed to handle output control request: {:?}", err);
+                                return Err(err);
+                            }
                         }
+
+                        None if ((ep_in_complete & 1) != 0) => {
+                            // We only handle EP0-IN completion if there's no other request being
+                            // processed. EP0-IN tokens may be issued due to completed STATUS
+                            // phases of the control transfer. If we just got a SETUP packet or
+                            // an OUT token, we can safely ignore the IN-COMPLETE indication and
+                            // continue with the next transfer.
+                            let completed = match self.control.handle_in_complete() {
+                                Ok(completed) => completed,
+                                Err(err) => {
+                                    // TODO: Propagate this out of `poll()`
+                                    usb_debug!(
+                                        "Failed to process control-input complete: {:?}",
+                                        err
+                                    );
+                                    return Err(err);
+                                }
+                            };
+
+                            if !B::QUIRK_SET_ADDRESS_BEFORE_STATUS
+                                && completed
+                                && self.pending_address != 0
+                            {
+                                self.bus.set_device_address(self.pending_address);
+                                self.pending_address = 0;
+
+                                self.device_state = UsbDeviceState::Addressed;
+                            }
+                        }
+
                         _ => (),
                     };
 
@@ -233,18 +292,21 @@ impl<B: UsbBus> UsbDevice<'_, B> {
                     for i in 1..MAX_ENDPOINTS {
                         if (ep_setup & bit) != 0 {
                             for cls in classes.iter_mut() {
+                                usb_trace!("Handling EP{}-SETUP", i);
                                 cls.endpoint_setup(EndpointAddress::from_parts(
                                     i,
                                     UsbDirection::Out,
                                 ));
                             }
                         } else if (ep_out & bit) != 0 {
+                            usb_trace!("Handling EP{}-OUT", i);
                             for cls in classes.iter_mut() {
                                 cls.endpoint_out(EndpointAddress::from_parts(i, UsbDirection::Out));
                             }
                         }
 
                         if (ep_in_complete & bit) != 0 {
+                            usb_trace!("Handling EP{}-IN", i);
                             for cls in classes.iter_mut() {
                                 cls.endpoint_in_complete(EndpointAddress::from_parts(
                                     i,
@@ -265,29 +327,31 @@ impl<B: UsbBus> UsbDevice<'_, B> {
                 }
 
                 for cls in classes.iter_mut() {
-                    cls.poll();
+                    cls.poll()?;
                 }
 
-                return true;
+                return Ok(true);
             }
             PollResult::Resume => {}
             PollResult::Suspend => {
+                usb_debug!("Suspending bus");
                 self.bus.suspend();
+                self.suspended_device_state = Some(self.device_state);
                 self.device_state = UsbDeviceState::Suspend;
             }
         }
 
-        false
+        Ok(false)
     }
 
-    fn control_in(&mut self, classes: &mut ClassList<'_, B>, req: control::Request) {
+    fn control_in(&mut self, classes: &mut ClassList<'_, B>, req: control::Request) -> Result<()> {
         use crate::control::{Recipient, Request};
 
         for cls in classes.iter_mut() {
             cls.control_in(ControlIn::new(&mut self.control, &req));
 
             if !self.control.waiting_for_response() {
-                return;
+                return Ok(());
             }
         }
 
@@ -296,6 +360,7 @@ impl<B: UsbBus> UsbDevice<'_, B> {
 
             match (req.recipient, req.request) {
                 (Recipient::Device, Request::GET_STATUS) => {
+                    usb_trace!("Processing Device::GetStatus");
                     let status: u16 = if self.self_powered { 0x0001 } else { 0x0000 }
                         | if self.remote_wakeup_enabled {
                             0x0002
@@ -303,16 +368,18 @@ impl<B: UsbBus> UsbDevice<'_, B> {
                             0x0000
                         };
 
-                    xfer.accept_with(&status.to_le_bytes()).ok();
+                    xfer.accept_with(&status.to_le_bytes())?;
                 }
 
                 (Recipient::Interface, Request::GET_STATUS) => {
+                    usb_trace!("Processing Interface::GetStatus");
                     let status: u16 = 0x0000;
 
-                    xfer.accept_with(&status.to_le_bytes()).ok();
+                    xfer.accept_with(&status.to_le_bytes())?;
                 }
 
                 (Recipient::Endpoint, Request::GET_STATUS) => {
+                    usb_trace!("Processing EP::GetStatus");
                     let ep_addr = ((req.index as u8) & 0x8f).into();
 
                     let status: u16 = if self.bus.is_stalled(ep_addr) {
@@ -321,45 +388,64 @@ impl<B: UsbBus> UsbDevice<'_, B> {
                         0x0000
                     };
 
-                    xfer.accept_with(&status.to_le_bytes()).ok();
+                    xfer.accept_with(&status.to_le_bytes())?;
                 }
 
                 (Recipient::Device, Request::GET_DESCRIPTOR) => {
-                    UsbDevice::get_descriptor(&self.config, classes, xfer)
+                    usb_trace!("Processing Device::GetDescriptor");
+                    UsbDevice::get_descriptor(&self.config, classes, xfer)?;
                 }
 
                 (Recipient::Device, Request::GET_CONFIGURATION) => {
+                    usb_trace!("Processing Device::GetConfiguration");
                     let config = match self.device_state {
                         UsbDeviceState::Configured => CONFIGURATION_VALUE,
                         _ => CONFIGURATION_NONE,
                     };
 
-                    xfer.accept_with(&config.to_le_bytes()).ok();
+                    xfer.accept_with(&config.to_le_bytes())?;
                 }
 
                 (Recipient::Interface, Request::GET_INTERFACE) => {
-                    // TODO: change when alternate settings are implemented
-                    xfer.accept_with(&DEFAULT_ALTERNATE_SETTING.to_le_bytes())
-                        .ok();
+                    usb_trace!("Processing Interface::GetInterface");
+                    // Reject interface numbers bigger than 255
+                    if req.index > u8::MAX.into() {
+                        return xfer.reject();
+                    }
+
+                    // Ask class implementations, whether they know the alternate setting
+                    // of the interface in question
+                    for cls in classes {
+                        if let Some(setting) = cls.get_alt_setting(InterfaceNumber(req.index as u8))
+                        {
+                            return xfer.accept_with(&setting.to_le_bytes());
+                        }
+                    }
+
+                    // If no class returned an alternate setting, return the default value
+                    xfer.accept_with(&DEFAULT_ALTERNATE_SETTING.to_le_bytes())?;
                 }
 
-                _ => (),
+                _ => {}
             };
         }
 
         if self.control.waiting_for_response() {
-            self.control.reject().ok();
+            usb_debug!("Rejecting control transfer because we were waiting for a response");
+            self.control.reject()?;
         }
+
+        Ok(())
     }
 
-    fn control_out(&mut self, classes: &mut ClassList<'_, B>, req: control::Request) {
+    fn control_out(&mut self, classes: &mut ClassList<'_, B>, req: control::Request) -> Result<()> {
         use crate::control::{Recipient, Request};
 
-        for cls in classes {
+        for cls in classes.iter_mut() {
             cls.control_out(ControlOut::new(&mut self.control, &req));
 
             if !self.control.waiting_for_response() {
-                return;
+                return Ok(());
             }
         }
 
@@ -376,14 +462,16 @@ impl<B: UsbBus> UsbDevice<'_, B> {
                     Request::CLEAR_FEATURE,
                     Request::FEATURE_DEVICE_REMOTE_WAKEUP,
                 ) => {
+                    usb_debug!("Remote wakeup disabled");
                     self.remote_wakeup_enabled = false;
-                    xfer.accept().ok();
+                    xfer.accept()?;
                 }
 
                 (Recipient::Endpoint, Request::CLEAR_FEATURE, Request::FEATURE_ENDPOINT_HALT) => {
+                    usb_debug!("EP{} halt removed", req.index & 0x8f);
                     self.bus
                         .set_stalled(((req.index as u8) & 0x8f).into(), false);
-                    xfer.accept().ok();
+                    xfer.accept()?;
                 }
 
                 (
@@ -391,61 +479,94 @@ impl<B: UsbBus> UsbDevice<'_, B> {
                     Request::SET_FEATURE,
                     Request::FEATURE_DEVICE_REMOTE_WAKEUP,
                 ) => {
+                    usb_debug!("Remote wakeup enabled");
                     self.remote_wakeup_enabled = true;
-                    xfer.accept().ok();
+                    xfer.accept()?;
                 }
 
                 (Recipient::Endpoint, Request::SET_FEATURE, Request::FEATURE_ENDPOINT_HALT) => {
+                    usb_debug!("EP{} halted", req.index & 0x8f);
                     self.bus
                         .set_stalled(((req.index as u8) & 0x8f).into(), true);
-                    xfer.accept().ok();
+                    xfer.accept()?;
                 }
 
                 (Recipient::Device, Request::SET_ADDRESS, 1..=127) => {
+                    usb_debug!("Setting device address to {}", req.value);
                     if B::QUIRK_SET_ADDRESS_BEFORE_STATUS {
                         self.bus.set_device_address(req.value as u8);
                         self.device_state = UsbDeviceState::Addressed;
                     } else {
                         self.pending_address = req.value as u8;
                     }
-                    xfer.accept().ok();
+                    xfer.accept()?;
                 }
 
                 (Recipient::Device, Request::SET_CONFIGURATION, CONFIGURATION_VALUE_U16) => {
+                    usb_debug!("Device configured");
                     self.device_state = UsbDeviceState::Configured;
-                    xfer.accept().ok();
+                    xfer.accept()?;
                 }
 
                 (Recipient::Device, Request::SET_CONFIGURATION, CONFIGURATION_NONE_U16) => {
+                    usb_debug!("Device deconfigured");
                     match self.device_state {
                         UsbDeviceState::Default => {
-                            xfer.reject().ok();
+                            xfer.accept()?;
                         }
                         _ => {
                             self.device_state = UsbDeviceState::Addressed;
-                            xfer.accept().ok();
+                            xfer.accept()?;
                         }
                     }
                 }
 
-                (Recipient::Interface, Request::SET_INTERFACE, DEFAULT_ALTERNATE_SETTING_U16) => {
-                    // TODO: do something when alternate settings are implemented
-                    xfer.accept().ok();
+                (Recipient::Interface, Request::SET_INTERFACE, alt_setting) => {
+                    // Reject interface numbers and alt settings bigger than 255
+                    if req.index > u8::MAX.into() || alt_setting > u8::MAX.into() {
+                        xfer.reject()?;
+                        return Ok(());
+                    }
+
+                    // Ask class implementations, whether they accept the alternate interface setting.
+                    for cls in classes {
+                        if cls.set_alt_setting(InterfaceNumber(req.index as u8), alt_setting as u8)
+                        {
+                            xfer.accept()?;
+                            return Ok(());
+                        }
+                    }
+
+                    // Default behaviour, if no class implementation accepted the alternate setting.
+                    if alt_setting == DEFAULT_ALTERNATE_SETTING_U16 {
+                        usb_debug!("Accepting unused alternate settings");
+                        xfer.accept()?;
+                    } else {
+                        usb_debug!("Rejecting unused alternate settings");
+                        xfer.reject()?;
+                    }
                 }
 
                 _ => {
-                    xfer.reject().ok();
-                    return;
+                    xfer.reject()?;
+                    return Ok(());
                 }
             }
         }
 
         if self.control.waiting_for_response() {
-            self.control.reject().ok();
+            usb_debug!("Rejecting control transfer due to waiting response");
+            self.control.reject()?;
         }
+
+        Ok(())
     }
 
-    fn get_descriptor(config: &Config, classes: &mut ClassList<'_, B>, xfer: ControlIn<B>) {
+    fn get_descriptor(
+        config: &Config,
+        classes: &mut ClassList<'_, B>,
+        xfer: ControlIn<B>,
+    ) -> Result<()> {
         let req = *xfer.request();
 
         let (dtype, index) = req.descriptor_type_index();
@@ -458,11 +579,13 @@ impl<B: UsbBus> UsbDevice<'_, B> {
                 let mut writer = DescriptorWriter::new(buf);
                 f(&mut writer)?;
                 Ok(writer.position())
-            })
+            })?;
+
+            Ok(())
         }
 
         match dtype {
-            descriptor_type::BOS => accept_writer(xfer, |w| {
+            descriptor_type::BOS if config.usb_rev > UsbRev::Usb200 => accept_writer(xfer, |w| {
                 let mut bw = BosWriter::new(w);
                 bw.bos()?;
 
@@ -473,9 +596,9 @@ impl<B: UsbBus> UsbDevice<'_, B> {
                 bw.end_bos();
 
                 Ok(())
-            }),
+            })?,
 
-            descriptor_type::DEVICE => accept_writer(xfer, |w| w.device(config)),
+            descriptor_type::DEVICE => accept_writer(xfer, |w| w.device(config))?,
 
             descriptor_type::CONFIGURATION => accept_writer(xfer, |w| {
                 w.configuration(config)?;
@@ -488,46 +611,79 @@ impl<B: UsbBus> UsbDevice<'_, B> {
                 w.end_configuration();
 
                 Ok(())
-            }),
+            })?,
 
-            descriptor_type::STRING => {
-                if index == 0 {
+            descriptor_type::STRING => match index {
+                // first STRING Request
+                0 => {
+                    let mut lang_id_bytes = [0u8; 32];
+                    for (lang, buf) in config
+                        .string_descriptors
+                        .iter()
+                        .zip(lang_id_bytes.chunks_exact_mut(2))
+                    {
+                        buf.copy_from_slice(&u16::from(lang.id).to_le_bytes());
+                    }
                     accept_writer(xfer, |w| {
-                        w.write(descriptor_type::STRING, &lang_id::ENGLISH_US.to_le_bytes())
-                    })
-                } else {
-                    let s = match index {
-                        1 => config.manufacturer,
-                        2 => config.product,
-                        3 => config.serial_number,
+                        w.write(
+                            descriptor_type::STRING,
+                            &lang_id_bytes[..config.string_descriptors.len() * 2],
+                        )
+                    })?;
+                }
+
+                // rest STRING Requests
+                _ => {
+                    let lang_id = LangID::from(req.index);
+
+                    let string = match index {
+                        // Manufacturer, product, and serial are handled directly here.
+                        1..=3 => {
+                            let Some(lang) = config
+                                .string_descriptors
+                                .iter()
+                                .find(|lang| lang.id == lang_id)
+                            else {
+                                xfer.reject()?;
+                                return Ok(());
+                            };
+
+                            match index {
+                                1 => lang.manufacturer,
+                                2 => lang.product,
+                                3 => lang.serial,
+                                _ => unreachable!(),
+                            }
+                        }
                         _ => {
                             let index = StringIndex::new(index);
-                            let lang_id = req.index;
-
                             classes
                                 .iter()
-                                .filter_map(|cls| cls.get_string(index, lang_id))
-                                .next()
+                                .find_map(|cls| cls.get_string(index, lang_id))
                         }
                     };
 
-                    if let Some(s) = s {
-                        accept_writer(xfer, |w| w.string(s))
+                    if let Some(string_descriptor) = string {
+                        accept_writer(xfer, |w| w.string(string_descriptor))?;
                     } else {
-                        xfer.reject()
+                        xfer.reject()?;
                     }
                 }
-            }
+            },
 
-            _ => xfer.reject(),
-        }
-        .unwrap();
+            _ => {
+                xfer.reject()?;
+            }
+        };
+
+        Ok(())
     }
 
     fn reset(&mut self, classes: &mut ClassList<'_, B>) {
         self.bus.reset();
 
         self.device_state = UsbDeviceState::Default;
+        self.suspended_device_state = None; // We may reset during Suspend
         self.remote_wakeup_enabled = false;
         self.pending_address = 0;
 

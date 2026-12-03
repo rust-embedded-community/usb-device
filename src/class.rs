@@ -1,6 +1,7 @@
-use crate::bus::{StringIndex, UsbBus};
+use crate::bus::{InterfaceNumber, StringIndex, UsbBus};
 use crate::control;
 use crate::control_pipe::ControlPipe;
+use crate::descriptor::lang_id::LangID;
 use crate::descriptor::{BosWriter, DescriptorWriter};
 use crate::endpoint::EndpointAddress;
 use crate::{Result, UsbError};
@@ -42,8 +43,9 @@ pub trait UsbClass<B: UsbBus> {
     ///
     /// * `index` - A string index allocated earlier with
     ///   [`UsbAllocator`](crate::bus::UsbBusAllocator).
-    /// * `lang_id` - The language ID for the string to retrieve.
-    fn get_string(&self, index: StringIndex, lang_id: u16) -> Option<&str> {
+    /// * `lang_id` - The language ID for the string to retrieve. If the requested lang_id is not
+    ///   valid it will default to EN_US.
+    fn get_string(&self, index: StringIndex, lang_id: LangID) -> Option<&str> {
         let _ = (index, lang_id);
         None
     }
@@ -52,7 +54,9 @@ pub trait UsbClass<B: UsbBus> {
     fn reset(&mut self) {}
 
     /// Called whenever the `UsbDevice` is polled.
-    fn poll(&mut self) {}
+    fn poll(&mut self) -> Result<()> {
+        Ok(())
+    }
 
     /// Called when a control request is received with direction HostToDevice.
     ///
@@ -115,6 +119,24 @@ pub trait UsbClass<B: UsbBus> {
     /// case you should ignore the event.
     fn endpoint_in_complete(&mut self, addr: EndpointAddress) {
         let _ = addr;
+    }
+
+    /// Called when the interfaces alternate setting state is requested.
+    ///
+    /// Note: This method may be called on interfaces, that are not relevant to this class.
+    /// You should return `None, if `interface` belongs to an interface you don't know.
+    fn get_alt_setting(&mut self, interface: InterfaceNumber) -> Option<u8> {
+        let _ = interface;
+        None
+    }
+
+    /// Called when the interfaces alternate setting state is altered.
+    ///
+    /// Note: This method may be called on interfaces, that are not relevant to this class.
+    /// You should return `false`, if `interface` belongs to an interface you don't know.
+    fn set_alt_setting(&mut self, interface: InterfaceNumber, alternative: u8) -> bool {
+        let _ = (interface, alternative);
+        false
     }
 }
 
@@ -190,7 +212,7 @@ impl<'a, 'p, 'r, B: UsbBus> ControlOut<'a, 'p, 'r, B> {
         self.pipe.data()
     }
 
-    /// Accepts the transfer by succesfully responding to the status stage.
+    /// Accepts the transfer by successfully responding to the status stage.
     pub fn accept(self) -> Result<()> {
         self.pipe.accept_out()
     }

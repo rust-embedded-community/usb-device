@@ -36,8 +36,11 @@
 #![no_std]
 #![warn(missing_docs)]
 
+#[macro_use]
+mod macros;
+
 /// A USB stack error.
-#[derive(Debug)]
+#[derive(Copy, Clone, Eq, PartialEq, Debug)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub enum UsbError {
     /// An operation would block because the device is currently busy or there is no data available.
@@ -68,6 +71,24 @@ pub enum UsbError {
     /// Operation is not valid in the current state of the object.
     InvalidState,
 }
+
+impl core::fmt::Display for UsbError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        let err = match self {
+            Self::WouldBlock => "would block",
+            Self::ParseError => "parse error",
+            Self::BufferOverflow => "buffer overflow",
+            Self::EndpointOverflow => "endpoint overflow",
+            Self::EndpointMemoryOverflow => "endpoint memory overflow",
+            Self::InvalidEndpoint => "invalid endpoint",
+            Self::Unsupported => "unsupported",
+            Self::InvalidState => "invalid state",
+        };
+        write!(f, "{err}")
+    }
+}
+
+impl core::error::Error for UsbError {}
 
 /// Direction of USB traffic. Note that in the USB standard the direction is always indicated from
 /// the perspective of the host, which is backward for devices, but the standard directions are used
@@ -131,8 +152,11 @@ pub mod endpoint;
 /// To implement USB support for your own project, the required code is usually as follows:
 ///
 /// ``` ignore
+/// use core::cell::UnsafeCell;
 /// use usb_device::prelude::*;
 /// use usb_serial; // example class crate (not included)
+///
+/// static mut CONTROL_BUFFER: UnsafeCell<[u8; 128]> = UnsafeCell::new([0; 128]);
 ///
 /// // Create the device-specific USB peripheral driver. The exact name and arguments are device
 /// // specific, so check the documentation for your device driver crate.
@@ -148,15 +172,17 @@ pub mod endpoint;
 /// // pair. Additional builder arguments can specify parameters such as device class code or
 /// // product name. If using an existing class, remember to check the class crate documentation
 /// // for correct values.
-/// let mut usb_dev = UsbDeviceBuilder::new(&usb_bus, UsbVidPid(0x5824, 0x27dd))
-///     .product("Serial port")
+/// let mut usb_dev = UsbDeviceBuilder::new(&usb_bus, UsbVidPid(0x5824, 0x27dd), unsafe { CONTROL_BUFFER.get_mut() })
+///     .strings(&[StringDescriptors::new(LangID::EN)
+///         .product("Serial port")])
+///         .expect("Failed to set strings")
 ///     .device_class(usb_serial::DEVICE_CLASS)
-///     .build();
+///     .build().unwrap();
 ///
 /// // At this point the USB peripheral is enabled and a connected host will attempt to enumerate
 /// // it.
 /// loop {
-///     // Must be called more often than once every 10ms to handle events and stay USB compilant,
+///     // Must be called more often than once every 10ms to handle events and stay USB compliant,
 ///     // or from a device-specific interrupt handler.
 ///     if (usb_dev.poll(&mut [&mut serial])) {
 ///         // Call class-specific methods here
@@ -169,10 +195,25 @@ pub mod device;
 /// Creating USB descriptors
 pub mod descriptor;
 
+pub use descriptor::lang_id::LangID;
+
 /// Test USB class for testing USB driver implementations. Peripheral driver implementations should
 /// include an example called "test_class" that creates a device with this class to enable the
 /// driver to be tested with the test_class_host example in this crate.
 pub mod test_class;
+
+/// Dummy bus with no functionality.
+///
+/// Examples can create an instance of this bus so they can be compile-checked.
+/// Note that the lack of functionality does not allow to run the examples.
+///
+/// ```
+/// use usb_device::dummy::DummyUsbBus;
+/// use usb_device::class_prelude::UsbBusAllocator;
+///
+/// let usb_bus = UsbBusAllocator::new(DummyUsbBus::new());
+/// ```
+pub mod dummy;
 
 mod control_pipe;
 
@@ -180,7 +221,11 @@ mod device_builder;
 
 /// Prelude for device implementors.
 pub mod prelude {
-    pub use crate::device::{UsbDevice, UsbDeviceBuilder, UsbDeviceState, UsbVidPid};
+    pub use crate::device::{
+        StringDescriptors, UsbDevice, UsbDeviceBuilder, UsbDeviceState, UsbVidPid,
+    };
+    pub use crate::device_builder::BuilderError;
+    pub use crate::LangID;
     pub use crate::UsbError;
 }
 
@@ -190,16 +235,20 @@ pub mod class_prelude {
     pub use crate::class::{ControlIn, ControlOut, UsbClass};
     pub use crate::control;
     pub use crate::descriptor::{BosWriter, DescriptorWriter};
-    pub use crate::endpoint::{EndpointAddress, EndpointIn, EndpointOut, EndpointType};
+    pub use crate::endpoint::{
+        EndpointAddress, EndpointIn, EndpointOut, EndpointType, IsochronousSynchronizationType,
+        IsochronousUsageType,
+    };
+    pub use crate::LangID;
     pub use crate::UsbError;
 }
 
 fn _ensure_sync() {
-    use crate::bus::{PollResult, UsbBus, UsbBusAllocator};
+    use crate::bus::PollResult;
     use crate::class_prelude::*;
 
     struct DummyBus<'a> {
-        a: &'a str,
+        _a: &'a str,
     }
 
     impl UsbBus for DummyBus<'_> {
@@ -239,12 +288,14 @@ fn _ensure_sync() {
     }
 
     struct DummyClass<'a, B: UsbBus> {
-        ep: crate::endpoint::EndpointIn<'a, B>,
+        _ep: crate::endpoint::EndpointIn<'a, B>,
     }
 
     impl<B: UsbBus> DummyClass<'_, B> {
-        fn new(alloc: &UsbBusAllocator<B>) -> DummyClass<'_, B> {
-            DummyClass { ep: alloc.bulk(64) }
+        fn _new(alloc: &UsbBusAllocator<B>) -> DummyClass<'_, B> {
+            DummyClass {
+                _ep: alloc.bulk(64),
+            }
         }
     }
 

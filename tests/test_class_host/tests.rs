@@ -1,6 +1,7 @@
 use crate::device::*;
 use rand::prelude::*;
-use rusb::{request_type, Direction, Recipient, RequestType};
+use rand::rngs::ThreadRng;
+use rusb::{request_type, Direction, Recipient, RequestType, TransferType};
 use std::cmp::max;
 use std::fmt::Write;
 use std::time::{Duration, Instant};
@@ -31,11 +32,11 @@ macro_rules! tests {
 tests! {
 
 fn control_request(dev, _out) {
-    let mut rng = rand::thread_rng();
+    let mut rng = ThreadRng::default();
 
-    let value: u16 = rng.gen();
-    let index: u16 = rng.gen();
-    let data = random_data(rng.gen_range(0, 16));
+    let value: u16 = rng.random();
+    let index: u16 = rng.random();
+    let data = random_data(rng.random_range(0..16));
 
     let mut expected = [0u8; 8];
     expected[0] = 0x02_u8 << 5;
@@ -163,8 +164,48 @@ fn interface_descriptor(dev, _out) {
         test_class::INTERFACE_STRING);
 }
 
+fn iso_endpoint_descriptors(dev, _out) {
+    // Tests that an isochronous endpoint descriptor is present in the first
+    // alternate setting, but not in the default setting.
+    let iface = dev.config_descriptor
+        .interfaces()
+        .find(|i| i.number() == 0)
+        .expect("interface not found");
+
+    let mut iso_ep_count = 0;
+    for iface_descriptor in iface.descriptors() {
+        if iface_descriptor.setting_number() == 0 {
+            // Default setting - no isochronous endpoints allowed.  Per USB 2.0
+            // spec rev 2.0, 5.6.3 Isochronous Transfer Packet Size Constraints:
+            //
+            // All device default interface settings must not include any
+            // isochronous endpoints with non-zero data payload sizes (specified
+            // via wMaxPacketSize in the endpoint descriptor)
+            let issue = iface_descriptor
+                .endpoint_descriptors()
+                .find(|ep| ep.transfer_type() == TransferType::Isochronous
+                    && ep.max_packet_size() != 0);
+            if let Some(ep) = issue {
+                panic!("Endpoint {} is isochronous and in the default setting",
+                    ep.number());
+            }
+        } else {
+            iso_ep_count += iface_descriptor.endpoint_descriptors()
+                .filter(|ep| ep.transfer_type() == TransferType::Isochronous)
+                .count();
+        }
+    }
+    assert!(iso_ep_count > 0, "At least one isochronous endpoint is expected");
+}
+
 fn bulk_loopback(dev, _out) {
-    for len in &[0, 1, 2, 32, 63, 64, 65, 127, 128, 129] {
+    let mut lens = vec![0, 1, 2, 32, 63, 64, 65, 127, 128, 129];
+    if dev.is_high_speed() {
+        lens.extend([255, 256, 257, 511, 512, 513, 1023, 1024, 1025]);
+    }
+
+    let max_packet_size: usize = dev.bulk_max_packet_size().into();
+    for len in &lens {
         let data = random_data(*len);
 
         assert_eq!(
@@ -173,7 +214,7 @@ fn bulk_loopback(dev, _out) {
             data.len(),
             "bulk write len {}", len);
 
-        if *len > 0 && *len % 64 == 0 {
+        if *len > 0 && *len % max_packet_size == 0 {
             assert_eq!(
                 dev.write_bulk(0x01, &[], TIMEOUT)
                     .expect("bulk write zero-length packet"),
@@ -278,6 +319,6 @@ fn run_bench(dev: &DeviceHandles, out: &mut String, f: impl Fn(&mut [u8])) {
 
 fn random_data(len: usize) -> Vec<u8> {
     let mut data = vec![0u8; len];
-    rand::thread_rng().fill(data.as_mut_slice());
+    ThreadRng::default().fill(data.as_mut_slice());
     data
 }

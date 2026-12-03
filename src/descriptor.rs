@@ -19,12 +19,7 @@ pub mod descriptor_type {
 }
 
 /// String descriptor language IDs.
-pub mod lang_id {
-    /// English (US)
-    ///
-    /// Recommended for use as the first language ID for compatibility.
-    pub const ENGLISH_US: u16 = 0x0409;
-}
+pub mod lang_id;
 
 /// Standard capability descriptor types
 #[allow(missing_docs)]
@@ -110,22 +105,40 @@ impl DescriptorWriter<'_> {
         self.write(
             descriptor_type::DEVICE,
             &[
-                0x10,
-                0x02,                     // bcdUSB 2.1
-                config.device_class,      // bDeviceClass
-                config.device_sub_class,  // bDeviceSubClass
-                config.device_protocol,   // bDeviceProtocol
-                config.max_packet_size_0, // bMaxPacketSize0
+                (config.usb_rev as u16) as u8,
+                (config.usb_rev as u16 >> 8) as u8, // bcdUSB
+                config.device_class,                // bDeviceClass
+                config.device_sub_class,            // bDeviceSubClass
+                config.device_protocol,             // bDeviceProtocol
+                config.max_packet_size_0,           // bMaxPacketSize0
                 config.vendor_id as u8,
                 (config.vendor_id >> 8) as u8, // idVendor
                 config.product_id as u8,
                 (config.product_id >> 8) as u8, // idProduct
                 config.device_release as u8,
-                (config.device_release >> 8) as u8,    // bcdDevice
-                config.manufacturer.map_or(0, |_| 1),  // iManufacturer
-                config.product.map_or(0, |_| 2),       // iProduct
-                config.serial_number.map_or(0, |_| 3), // iSerialNumber
-                1,                                     // bNumConfigurations
+                (config.device_release >> 8) as u8, // bcdDevice
+                config.string_descriptors.first().map_or(0, |lang| {
+                    if lang.manufacturer.is_some() {
+                        1
+                    } else {
+                        0
+                    }
+                }),
+                config.string_descriptors.first().map_or(0, |lang| {
+                    if lang.product.is_some() {
+                        2
+                    } else {
+                        0
+                    }
+                }),
+                config.string_descriptors.first().map_or(0, |lang| {
+                    if lang.serial.is_some() {
+                        3
+                    } else {
+                        0
+                    }
+                }),
+                1, // bNumConfigurations
             ],
         )
     }
@@ -178,6 +191,7 @@ impl DescriptorWriter<'_> {
     ///   that do not conform to any class.
     /// * `function_sub_class` - Sub-class code. Depends on class.
     /// * `function_protocol` - Protocol code. Depends on class and sub-class.
+    /// * `function_string` - Index of string descriptor describing this function
     pub fn iad(
         &mut self,
         first_interface: InterfaceNumber,
@@ -185,10 +199,13 @@ impl DescriptorWriter<'_> {
         function_class: u8,
         function_sub_class: u8,
         function_protocol: u8,
+        function_string: Option<StringIndex>,
     ) -> Result<()> {
         if !self.write_iads {
             return Ok(());
         }
+
+        let str_index = function_string.map_or(0, Into::into);
 
         self.write(
             descriptor_type::IAD,
@@ -198,7 +215,7 @@ impl DescriptorWriter<'_> {
                 function_class,
                 function_sub_class,
                 function_protocol,
-                0,
+                str_index,
             ],
         )?;
 
@@ -245,7 +262,6 @@ impl DescriptorWriter<'_> {
     /// * `interface_sub_class` - Sub-class code. Depends on class.
     /// * `interface_protocol` - Protocol code. Depends on class and sub-class.
     /// * `interface_string` - Index of string descriptor describing this interface
-
     pub fn interface_alt(
         &mut self,
         number: InterfaceNumber,
@@ -288,9 +304,9 @@ impl DescriptorWriter<'_> {
     ///
     /// * `endpoint` - Endpoint previously allocated with
     ///   [`UsbBusAllocator`](crate::bus::UsbBusAllocator).
-    pub fn endpoint<'e, B: UsbBus, D: EndpointDirection>(
+    pub fn endpoint<B: UsbBus, D: EndpointDirection>(
         &mut self,
-        endpoint: &Endpoint<'e, B, D>,
+        endpoint: &Endpoint<'_, B, D>,
     ) -> Result<()> {
         self.endpoint_ex(endpoint, |_| Ok(0))
     }
@@ -306,9 +322,9 @@ impl DescriptorWriter<'_> {
     /// * `endpoint` - Endpoint previously allocated with
     ///   [`UsbBusAllocator`](crate::bus::UsbBusAllocator).
     /// * `f` - Callback for the extra data. See `write_with` for more information.
-    pub fn endpoint_ex<'e, B: UsbBus, D: EndpointDirection>(
+    pub fn endpoint_ex<B: UsbBus, D: EndpointDirection>(
         &mut self,
-        endpoint: &Endpoint<'e, B, D>,
+        endpoint: &Endpoint<'_, B, D>,
         f: impl FnOnce(&mut [u8]) -> Result<usize>,
     ) -> Result<()> {
         match self.num_endpoints_mark {
@@ -324,7 +340,7 @@ impl DescriptorWriter<'_> {
             let mps = endpoint.max_packet_size();
 
             buf[0] = endpoint.address().into();
-            buf[1] = endpoint.ep_type() as u8;
+            buf[1] = endpoint.ep_type().to_bm_attributes();
             buf[2] = mps as u8;
             buf[3] = (mps >> 8) as u8;
             buf[4] = endpoint.interval();
