@@ -19,6 +19,7 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
 pipes. This makes it so that control pipes have configurable sizing.
 * [breaking] The `usb_device::UsbDevice::poll()` function now returns a `Result` type.
 * Don't require UsbBus to be Sync. If a UsbBus is not Sync, it can still be used to make a UsbDevice, but that UsbDevice will not be Sync (ensuring soundness).
+* Return string descriptors with the first available language when the requested `lang_id` is not found.
 * Update `defmt` to version 1.
 * Update `rand` to version 0.10.
 * Bumped `heapless` to v0.9.
