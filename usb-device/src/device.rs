@@ -643,6 +643,7 @@ impl<B: UsbBus> UsbDevice<'_, B> {
                                 .string_descriptors
                                 .iter()
                                 .find(|lang| lang.id == lang_id)
+                                .or(config.string_descriptors.first())
                             else {
                                 xfer.reject()?;
                                 return Ok(());
