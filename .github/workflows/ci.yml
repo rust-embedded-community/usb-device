@@ -32,6 +32,6 @@ jobs:
       - name: Install libusb library
         run: sudo apt-get install -y libusb-1.0.0-dev
 
-      - run: cargo check --all-targets
-      - run: cargo check --features defmt
-      - run: cargo check --features log
+      - run: cargo check --workspace --all-targets
+      - run: cargo check -p usb-device --features defmt
+      - run: cargo check -p usb-device --features log

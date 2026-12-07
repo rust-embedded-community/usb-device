@@ -1,0 +1,27 @@
+[package]
+name = "usb-device"
+description = "USB stack for embedded devices."
+version = "0.3.3"
+edition = "2018"
+readme = "../README.md"
+keywords = ["no-std", "embedded", "usb"]
+license = "MIT"
+authors = [
+    "Matti Virkkunen <mvirkkunen@gmail.com>",
+    "Rust Embedded Community Contributors"
+]
+repository = "https://github.com/rust-embedded-community/usb-device"
+
+[dependencies]
+defmt = { version = "1", optional = true }
+portable-atomic = { version = "1.2.0", default-features = false }
+heapless = "0.9"
+log = { version = "0.4", default-features = false, optional = true}
+
+[features]
+# Use larger endpoint buffers for highspeed operation (default fullspeed)
+#
+# Note: usb-device doesn't truly support high speed enumeration yet, so setting this will make
+# TestClass only compliant with high speed mode. It may still manage to be enumerated as a full
+# speed device, but the descriptors will be invalid.
+test-class-high-speed = []
