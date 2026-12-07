@@ -48,6 +48,13 @@ Class crates
 * [usbd-midi](https://github.com/rust-embedded-community/usbd-midi) [![Crates.io](https://img.shields.io/crates/v/usbd-midi.svg)](https://crates.io/crates/usbd-midi) - MIDI class
 * [usbd-audio](https://github.com/kiffie/usbd-audio) [![Crates.io](https://img.shields.io/crates/v/usbd-audio.svg)](https://crates.io/crates/usbd-audio) - (Experimental) Audio class
 
+Development
+-----------
+
+### Testing
+
+Testing `usb-device` involves a test suite running on a host computer, connected via USB to a target computer (microcontroller) which provides a test device. See the [tests directory](tests/) for further details.
+
 Others
 ------
 
