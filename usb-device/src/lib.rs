@@ -40,6 +40,10 @@
 mod macros;
 
 /// A USB stack error.
+///
+/// The optional `embedded-io` feature allows this type to be used as
+/// `embedded_io::ErrorType::Error`. Since `embedded-io` models blocking I/O,
+/// `WouldBlock` maps to `Other`. A blocking adapter should handle it internally.
 #[derive(Copy, Clone, Eq, PartialEq, Debug)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub enum UsbError {
@@ -89,6 +93,38 @@ impl core::fmt::Display for UsbError {
 }
 
 impl core::error::Error for UsbError {}
+
+#[cfg(feature = "embedded-io")]
+impl embedded_io::Error for UsbError {
+    fn kind(&self) -> embedded_io::ErrorKind {
+        use embedded_io::ErrorKind;
+        match self {
+            Self::ParseError => ErrorKind::InvalidData,
+            Self::BufferOverflow | Self::InvalidEndpoint => ErrorKind::InvalidInput,
+            Self::EndpointMemoryOverflow => ErrorKind::OutOfMemory,
+            Self::Unsupported => ErrorKind::Unsupported,
+            Self::WouldBlock | Self::EndpointOverflow | Self::InvalidState => ErrorKind::Other,
+        }
+    }
+}
+
+#[cfg(all(test, feature = "embedded-io"))]
+#[test]
+fn embedded_io_error_kinds() {
+    use embedded_io::{Error, ErrorKind};
+    for (err, kind) in [
+        (UsbError::WouldBlock, ErrorKind::Other),
+        (UsbError::ParseError, ErrorKind::InvalidData),
+        (UsbError::BufferOverflow, ErrorKind::InvalidInput),
+        (UsbError::EndpointOverflow, ErrorKind::Other),
+        (UsbError::EndpointMemoryOverflow, ErrorKind::OutOfMemory),
+        (UsbError::InvalidEndpoint, ErrorKind::InvalidInput),
+        (UsbError::Unsupported, ErrorKind::Unsupported),
+        (UsbError::InvalidState, ErrorKind::Other),
+    ] {
+        assert_eq!(err.kind(), kind);
+    }
+}
 
 /// Direction of USB traffic. Note that in the USB standard the direction is always indicated from
 /// the perspective of the host, which is backward for devices, but the standard directions are used
