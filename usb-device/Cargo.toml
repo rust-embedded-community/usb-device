@@ -17,6 +17,7 @@ defmt = { version = "1", optional = true }
 portable-atomic = { version = "1.2.0", default-features = false }
 heapless = "0.9"
 log = { version = "0.4", default-features = false, optional = true}
+embedded-io = { version = "0.7.1", default-features = false, optional = true }
 
 [features]
 # Use larger endpoint buffers for highspeed operation (default fullspeed)
@@ -25,3 +26,4 @@ log = { version = "0.4", default-features = false, optional = true}
 # TestClass only compliant with high speed mode. It may still manage to be enumerated as a full
 # speed device, but the descriptors will be invalid.
 test-class-high-speed = []
+embedded-io = ["dep:embedded-io"]
